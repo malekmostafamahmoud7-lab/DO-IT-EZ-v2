@@ -33,6 +33,10 @@
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
 
+  <!-- Firebase Compat SDK -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
   <style>
     body {
       font-family: 'Cairo', sans-serif;
@@ -90,8 +94,13 @@
         </button>
       </div>
 
-      <!-- Lawyer Form -->
+      <!-- Lawyer Form (Name + PIN) -->
       <form id="lawyer-login-form" onsubmit="handleLawyerLogin(event)" class="space-y-4">
+        <div>
+          <label class="block text-sm font-bold text-slate-700 mb-1.5">اسم المحامي (لفصل ملفاتك)</label>
+          <input id="lawyer-name-input" type="text" placeholder="أدخل اسم المحامي" required
+            class="w-full px-4 py-3 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-brand-blue text-center text-lg font-bold" />
+        </div>
         <div>
           <label class="block text-sm font-bold text-slate-700 mb-1.5">رمز الدخول (PIN)</label>
           <input id="lawyer-pin-input" type="password" inputmode="numeric" placeholder="أدخل كود المحامي" required
@@ -155,13 +164,13 @@
           <button data-tab="about" onclick="switchTab('about')" class="nav-btn px-3.5 py-2 rounded-xl text-sm font-bold transition flex items-center gap-1.5"><i class="fa-solid fa-circle-info"></i> من نحن</button>
         </nav>
 
-        <!-- Left: Local Badge + Active Client + Logout -->
+        <!-- Left: Sync Badge + Active Client + Logout -->
         <div class="flex items-center gap-2.5">
-          <div class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
-            <span class="w-2 h-2 rounded-full bg-amber-500"></span> حفظ محلي (الجهاز فقط)
+          <div id="sync-status" class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+            <span class="w-2 h-2 rounded-full bg-amber-500"></span> جاري الاتصال...
           </div>
           <div class="text-left leading-tight hidden sm:block">
-            <div id="user-name-display" class="text-xs font-extrabold text-brand-black">مالك</div>
+            <div id="user-name-display" class="text-xs font-extrabold text-brand-black">—</div>
             <div id="active-client-badge" class="text-[11px] font-bold text-amber-600">العميل: —</div>
           </div>
           <button onclick="logout()" class="bg-brand-black hover:bg-slate-800 text-brand-yellow px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition">
@@ -189,7 +198,7 @@
       <aside id="clients-sidebar" class="fixed lg:static inset-y-0 right-0 z-30 w-72 bg-white border-l border-slate-200 p-4 flex flex-col gap-3 transform translate-x-full lg:translate-x-0 transition-transform duration-200 shadow-xl lg:shadow-none pt-20 lg:pt-4">
         <div class="flex items-center justify-between">
           <h2 class="font-extrabold text-brand-black flex items-center gap-2">
-            <i class="fa-solid fa-users text-brand-blue"></i> العملاء (الموكلين)
+            <i class="fa-solid fa-users text-brand-blue"></i> عملائي (الموكلين)
           </h2>
           <button onclick="toggleSidebar()" class="lg:hidden text-slate-500 hover:text-black">
             <i class="fa-solid fa-xmark text-lg"></i>
@@ -211,7 +220,7 @@
     </div>
   </div>
 
-  <!-- ===================== 3. FLOATING CHAT (FIXED POINTER EVENTS) ===================== -->
+  <!-- ===================== 3. FLOATING CHAT ===================== -->
   <div id="floating-chat-wrapper" class="fixed bottom-5 left-5 z-50 pointer-events-none flex flex-col items-start gap-3">
     <div id="chat-box" class="hidden pointer-events-auto w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex-col">
       <div class="bg-brand-black text-white px-4 py-3 flex items-center justify-between">
@@ -238,13 +247,22 @@
     </button>
   </div>
 
-  <!-- ===================== JAVASCRIPT (LOCAL DEVICE STORAGE ONLY) ===================== -->
+  <!-- ===================== JAVASCRIPT ===================== -->
   <script>
     const ADMIN_PIN = '283102';
-    const STORAGE_KEY = 'do_it_ez_local_only_v2';
+    const STORAGE_KEY = 'do_it_ez_fb_cache_v3';
+
+    const firebaseConfig = {
+      databaseURL: 'https://do-it-ez-default-rtdb.europe-west1.firebasedatabase.app'
+    };
+
+    let db = null;
+    let dbRef = null;
+    let firebaseReady = false;
 
     let state = {
       role: null,
+      lawyerName: '',
       activeClientId: null,
       activeTab: 'cases',
       data: {
@@ -257,6 +275,10 @@
       return prefix + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     }
 
+    function normalizeName(str) {
+      return String(str || '').trim().toLowerCase();
+    }
+
     function escapeHtml(str) {
       if (!str) return '';
       return String(str)
@@ -266,7 +288,25 @@
         .replace(/"/g, '&quot;');
     }
 
-    function loadLocalData() {
+    function setSyncBadge(online) {
+      const badge = document.getElementById('sync-status');
+      if (!badge) return;
+      if (online) {
+        badge.className = 'hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+        badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> متصل لحظياً';
+      } else {
+        badge.className = 'hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200';
+        badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span> حفظ محلي (مؤقت)';
+      }
+    }
+
+    function saveLocalCache() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data));
+      } catch (e) {}
+    }
+
+    function loadLocalCache() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
@@ -276,24 +316,422 @@
           }
         }
       } catch (e) {}
-
       if (!state.data.clients) state.data.clients = {};
       if (!state.data.suggestions) state.data.suggestions = {};
     }
 
-    function saveData() {
+    function saveClientToDb(clientId) {
+      saveLocalCache();
+      if (firebaseReady && dbRef && state.data.clients[clientId]) {
+        dbRef.child('clients').child(clientId).set(state.data.clients[clientId]).catch(() => setSyncBadge(false));
+      }
+    }
+
+    function initFirebase() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state.data));
-      } catch (e) {}
+        firebase.initializeApp(firebaseConfig);
+        db = firebase.database();
+        dbRef = db.ref('do_it_ez');
+
+        db.ref('.info/connected').on('value', (snap) => {
+          firebaseReady = snap.val() === true;
+          setSyncBadge(firebaseReady);
+        });
+
+        dbRef.on('value', (snapshot) => {
+          const val = snapshot.val();
+          state.data = {
+            clients: (val && val.clients) ? val.clients : {},
+            suggestions: (val && val.suggestions) ? val.suggestions : {}
+          };
+          saveLocalCache();
+          if (state.role) {
+            ensureActiveClient();
+            renderClientsSidebar();
+            renderCurrentTab();
+            renderChatMessages();
+          }
+        }, () => {
+          setSyncBadge(false);
+        });
+      } catch (e) {
+        setSyncBadge(false);
+      }
+    }
+
+    function getMyClients() {
+      const all = Object.values(state.data.clients || {});
+      if (state.role === 'client') {
+        const cl = state.data.clients[state.activeClientId];
+        return cl ? [cl] : [];
+      }
+      const myKey = normalizeName(state.lawyerName);
+      return all.filter((c) => normalizeName(c.lawyerName) === myKey);
     }
 
     function ensureActiveClient() {
-      const clientIds = Object.keys(state.data.clients);
       if (state.role === 'lawyer') {
-        if (!state.activeClientId || !state.data.clients[state.activeClientId]) {
-          state.activeClientId = clientIds[0] || null;
+        const mine = getMyClients();
+        const existsInMine = mine.some((c) => c.id === state.activeClientId);
+        if (!existsInMine) {
+          state.activeClientId = mine[0] ? mine[0].id : null;
         }
       }
+    }
+
+    function getFinanceSummary(client) {
+      const f = client.financeSummary || {};
+      const paid = Number(f.paid || 0);
+      const transport = Number(f.transport || 0);
+      const adminFees = Number(f.adminFees || 0);
+      const otherFees = Number(f.otherFees || 0);
+      const totalExpenses = transport + adminFees + otherFees;
+      const remaining = paid - totalExpenses;
+      const feesStatus = f.feesStatus || 'later';
+      const feesAmount = Number(f.feesAmount || 0);
+      const sectionVisible = f.sectionVisible !== false;
+      return { paid, transport, adminFees, otherFees, totalExpenses, remaining, feesStatus, feesAmount, sectionVisible };
+    }
+
+    // ===================== COMPREHENSIVE CLIENT PDF REPORT =====================
+    function printFullClientReport() {
+      const client = getActiveClient();
+      if (!client) return;
+
+      const cases = filterVisible(client.cases);
+      const sessions = filterVisible(client.sessions);
+      const tasks = filterVisible(client.tasks);
+      const fin = getFinanceSummary(client);
+      const showFin = state.role === 'lawyer' || fin.sectionVisible;
+
+      const feesText =
+        fin.feesStatus === 'amount'
+          ? `${fin.feesAmount.toLocaleString()} ج.م`
+          : fin.feesStatus === 'agreed'
+            ? 'متفق عليه'
+            : 'تحديد لاحقاً';
+
+      const today = new Date().toLocaleDateString('ar-EG');
+      const lawyerDisplay = escapeHtml(client.lawyerName || state.lawyerName || '');
+      const clientDisplay = escapeHtml(client.name);
+      const clientCodeDisplay = escapeHtml(client.code || '—');
+
+      const casesRows = cases.length
+        ? cases.map((c) => `
+            <tr>
+              <td>${escapeHtml(c.title)}</td>
+              <td>${escapeHtml(c.number)}</td>
+              <td>${escapeHtml(c.court)}</td>
+              <td>${escapeHtml(c.status)}</td>
+              <td>${escapeHtml(c.notes || '—')}</td>
+            </tr>`).join('')
+        : `<tr><td colspan="5" class="empty">لا توجد قضايا مسجلة</td></tr>`;
+
+      const sessionsRows = sessions.length
+        ? sessions.map((s) => `
+            <tr>
+              <td>${escapeHtml(s.date)}</td>
+              <td>${escapeHtml(s.court)}</td>
+              <td>${escapeHtml(s.decision)}</td>
+              <td>${escapeHtml(s.required || '—')}</td>
+            </tr>`).join('')
+        : `<tr><td colspan="4" class="empty">لا توجد جلسات مسجلة</td></tr>`;
+
+      const tasksRows = tasks.length
+        ? tasks.map((t) => `
+            <tr>
+              <td>${escapeHtml(t.title)}</td>
+              <td>${escapeHtml(t.dueDate || '—')}</td>
+              <td>${escapeHtml(t.status)}</td>
+            </tr>`).join('')
+        : `<tr><td colspan="3" class="empty">لا توجد مهمات مسجلة</td></tr>`;
+
+      const financeSection = showFin ? `
+        <div class="section">
+          <div class="section-title">رابعاً: كشف الحسابات والأتعاب</div>
+          <table>
+            <thead>
+              <tr>
+                <th>الفلوس (المدفوع)</th>
+                <th>انتقالات</th>
+                <th>رسوم إدارية</th>
+                <th>رسوم أخرى</th>
+                <th>المتبقي</th>
+                <th>المطلوب أتعاب</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="paid">${fin.paid.toLocaleString()} ج.م</td>
+                <td class="exp">${fin.transport.toLocaleString()} ج.م</td>
+                <td class="exp">${fin.adminFees.toLocaleString()} ج.م</td>
+                <td class="exp">${fin.otherFees.toLocaleString()} ج.م</td>
+                <td class="rem">${fin.remaining.toLocaleString()} ج.م</td>
+                <td class="fees">${feesText}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="note">
+            إجمالي المصاريف (انتقالات + إدارية + أخرى): <strong>${fin.totalExpenses.toLocaleString()} ج.م</strong> &nbsp;|&nbsp;
+            المعادلة: المتبقي = الفلوس − إجمالي المصاريف
+          </div>
+        </div>
+      ` : '';
+
+      const printWin = window.open('', '_blank', 'width=980,height=750');
+      if (!printWin) {
+        alert('من فضلك اسمح بفتح النوافذ المنبثقة (Pop-ups) في المتصفح لإصدار التقرير.');
+        return;
+      }
+
+      printWin.document.write(`
+        <!DOCTYPE html>
+        <html lang="ar" dir="rtl">
+        <head>
+          <meta charset="UTF-8" />
+          <title>تقرير شامل - ${clientDisplay}</title>
+          <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+          <style>
+            body { font-family: 'Cairo', sans-serif; margin: 0; padding: 32px; color: #0f172a; background: #fff; }
+            .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 4px solid #facc15; padding-bottom: 14px; margin-bottom: 22px; }
+            .brand { font-size: 28px; font-weight: 800; }
+            .brand span { color: #1d4ed8; }
+            .sub { color: #64748b; font-size: 13px; font-weight: 700; }
+            .meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 12px; padding: 14px; margin-bottom: 22px; }
+            .meta-label { font-size: 11px; color: #64748b; font-weight: 700; }
+            .meta-val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+            .stats { display: grid; grid-template-columns: repeat(${showFin ? 4 : 3}, 1fr); gap: 10px; margin-bottom: 24px; }
+            .stat-box { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; text-align: center; background: #f1f5f9; }
+            .stat-num { font-size: 20px; font-weight: 800; color: #1d4ed8; }
+            .stat-lbl { font-size: 12px; font-weight: 700; color: #475569; }
+            .section { margin-bottom: 24px; page-break-inside: avoid; }
+            .section-title { font-size: 16px; font-weight: 800; color: #0f172a; border-right: 5px solid #1d4ed8; padding-right: 10px; margin-bottom: 10px; }
+            table { width: 100%; border-collapse: collapse; text-align: center; font-size: 13px; }
+            th { background: #0f172a; color: #fff; padding: 10px 8px; border: 1px solid #334155; font-weight: 700; }
+            td { padding: 10px 8px; border: 1px solid #cbd5e1; font-weight: 600; }
+            .empty { color: #94a3b8; font-weight: 700; padding: 14px; }
+            .paid { color: #047857; font-weight: 800; }
+            .exp { color: #dc2626; font-weight: 800; }
+            .rem { background: #eff6ff; color: #1d4ed8; font-weight: 800; }
+            .fees { background: #0f172a; color: #facc15; font-weight: 800; }
+            .note { margin-top: 8px; font-size: 12px; color: #475569; background: #f8fafc; padding: 8px 12px; border-radius: 8px; border: 1px solid #e2e8f0; }
+            .footer { margin-top: 40px; display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 12px; }
+            @media print { body { padding: 14px; } }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="brand">DO IT <span>EZ</span></div>
+              <div class="sub">التقرير القانوني والمالي الشامل لملف الموكل</div>
+            </div>
+            <div class="sub">UNITE CODE STUDIO</div>
+          </div>
+
+          <div class="meta">
+            <div><div class="meta-label">اسم الموكل</div><div class="meta-val">${clientDisplay}</div></div>
+            <div><div class="meta-label">كود الموكل</div><div class="meta-val">${clientCodeDisplay}</div></div>
+            <div><div class="meta-label">اسم المحامي</div><div class="meta-val">${lawyerDisplay}</div></div>
+            <div><div class="meta-label">تاريخ التقرير</div><div class="meta-val">${today}</div></div>
+          </div>
+
+          <div class="stats">
+            <div class="stat-box"><div class="stat-num">${cases.length}</div><div class="stat-lbl">عدد القضايا</div></div>
+            <div class="stat-box"><div class="stat-num">${sessions.length}</div><div class="stat-lbl">عدد الجلسات</div></div>
+            <div class="stat-box"><div class="stat-num">${tasks.length}</div><div class="stat-lbl">عدد المهمات</div></div>
+            ${showFin ? `<div class="stat-box"><div class="stat-num">${fin.remaining.toLocaleString()} ج.م</div><div class="stat-lbl">المتبقي من الفلوس</div></div>` : ''}
+          </div>
+
+          <div class="section">
+            <div class="section-title">أولاً: القضايا المسجلة</div>
+            <table>
+              <thead>
+                <tr><th>الموضوع / العنوان</th><th>رقم القضية</th><th>المحكمة</th><th>الحالة</th><th>ملاحظات</th></tr>
+              </thead>
+              <tbody>${casesRows}</tbody>
+            </table>
+          </div>
+
+          <div class="section">
+            <div class="section-title">ثانياً: الجلسات والقرارات</div>
+            <table>
+              <thead>
+                <tr><th>تاريخ الجلسة</th><th>المحكمة / الدائرة</th><th>القرار</th><th>المطلوب تنفيذه</th></tr>
+              </thead>
+              <tbody>${sessionsRows}</tbody>
+            </table>
+          </div>
+
+          <div class="section">
+            <div class="section-title">ثالثاً: المهمات والطلبات</div>
+            <table>
+              <thead>
+                <tr><th>المهمة / الطلب</th><th>الموعد النهائي</th><th>الحالة</th></tr>
+              </thead>
+              <tbody>${tasksRows}</tbody>
+            </table>
+          </div>
+
+          ${financeSection}
+
+          <div class="footer">
+            <span>توقيع المكتب: ___________________</span>
+            <span>صادر عن بوابة DO IT EZ القانونية</span>
+          </div>
+
+          <script>
+            window.onload = function() {
+              setTimeout(function() { window.print(); }, 350);
+            };
+          <\/script>
+        </body>
+        </html>
+      `);
+      printWin.document.close();
+    }
+
+    // Export CSV (Excel)
+    function exportFinancesCSV() {
+      const client = getActiveClient();
+      if (!client) return;
+      const fin = getFinanceSummary(client);
+      const feesText =
+        fin.feesStatus === 'amount'
+          ? `${fin.feesAmount} ج.م`
+          : fin.feesStatus === 'agreed'
+            ? 'متفق عليه'
+            : 'تحديد لاحقاً';
+
+      const today = new Date().toLocaleDateString('ar-EG');
+      const rows = [
+        ['بوابة DO IT EZ القانونية - كشف حساب عميل'],
+        ['اسم المحامي', client.lawyerName || state.lawyerName || ''],
+        ['اسم العميل', client.name],
+        ['تاريخ الكشف', today],
+        [],
+        ['الفلوس (المدفوع)', 'انتقالات', 'رسوم إدارية', 'رسوم أخرى', 'إجمالي المصاريف', 'المتبقي', 'المطلوب أتعاب'],
+        [fin.paid, fin.transport, fin.adminFees, fin.otherFees, fin.totalExpenses, fin.remaining, feesText]
+      ];
+
+      const csvContent = '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `كشف_حساب_${client.name.replace(/\s+/g, '_')}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    // Print / Save Finances as PDF
+    function printFinancesStatement() {
+      const client = getActiveClient();
+      if (!client) return;
+      const fin = getFinanceSummary(client);
+      const feesText =
+        fin.feesStatus === 'amount'
+          ? `${fin.feesAmount.toLocaleString()} ج.م`
+          : fin.feesStatus === 'agreed'
+            ? 'متفق عليه'
+            : 'تحديد لاحقاً';
+
+      const today = new Date().toLocaleDateString('ar-EG');
+      const lawyerDisplay = escapeHtml(client.lawyerName || state.lawyerName || '');
+      const clientDisplay = escapeHtml(client.name);
+
+      const printWin = window.open('', '_blank', 'width=900,height=650');
+      if (!printWin) {
+        alert('من فضلك اسمح بفتح النوافذ المنبثقة (Pop-ups) في المتصفح لإتمام الطباعة.');
+        return;
+      }
+
+      printWin.document.write(`
+        <!DOCTYPE html>
+        <html lang="ar" dir="rtl">
+        <head>
+          <meta charset="UTF-8" />
+          <title>كشف حساب - ${clientDisplay}</title>
+          <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+          <style>
+            body { font-family: 'Cairo', sans-serif; margin: 0; padding: 36px; color: #0f172a; background: #fff; }
+            .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 4px solid #facc15; padding-bottom: 18px; margin-bottom: 28px; }
+            .brand { font-size: 28px; font-weight: 800; }
+            .brand span { color: #1d4ed8; }
+            .sub { color: #64748b; font-size: 13px; font-weight: 600; }
+            .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 28px; }
+            .meta-label { font-size: 12px; color: #64748b; font-weight: 700; }
+            .meta-val { font-size: 16px; font-weight: 800; margin-top: 2px; }
+            table { width: 100%; border-collapse: collapse; margin-bottom: 20px; text-align: center; }
+            th { background: #0f172a; color: #fff; padding: 14px 10px; font-size: 14px; border: 1px solid #334155; }
+            td { padding: 18px 10px; font-size: 16px; font-weight: 800; border: 1px solid #cbd5e1; }
+            .rem { background: #eff6ff; color: #1d4ed8; font-size: 18px; }
+            .paid { color: #047857; }
+            .exp { color: #dc2626; }
+            .fees { background: #0f172a; color: #facc15; }
+            .summary { font-size: 14px; font-weight: 700; color: #475569; margin-top: 10px; padding: 12px 16px; background: #f1f5f9; border-radius: 8px; }
+            .footer { margin-top: 60px; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 14px; }
+            @media print { body { padding: 18px; } }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="brand">DO IT <span>EZ</span></div>
+              <div class="sub">البوابة القانونية — كشف حساب مالي رسمي</div>
+            </div>
+            <div class="sub">UNITE CODE STUDIO</div>
+          </div>
+
+          <div class="meta">
+            <div><div class="meta-label">اسم المحامي</div><div class="meta-val">${lawyerDisplay}</div></div>
+            <div><div class="meta-label">اسم الموكل (العميل)</div><div class="meta-val">${clientDisplay}</div></div>
+            <div><div class="meta-label">تاريخ الإصدار</div><div class="meta-val">${today}</div></div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>الفلوس (المدفوع)</th>
+                <th>انتقالات</th>
+                <th>رسوم إدارية</th>
+                <th>رسوم أخرى</th>
+                <th>المتبقي</th>
+                <th>المطلوب أتعاب</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="paid">${fin.paid.toLocaleString()} ج.م</td>
+                <td class="exp">${fin.transport.toLocaleString()} ج.م</td>
+                <td class="exp">${fin.adminFees.toLocaleString()} ج.م</td>
+                <td class="exp">${fin.otherFees.toLocaleString()} ج.م</td>
+                <td class="rem">${fin.remaining.toLocaleString()} ج.م</td>
+                <td class="fees">${feesText}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="summary">
+            إجمالي المصاريف (انتقالات + إدارية + أخرى): ${fin.totalExpenses.toLocaleString()} ج.م &nbsp;|&nbsp;
+            المتبقي = الفلوس − إجمالي المصاريف
+          </div>
+
+          <div class="footer">
+            <span>توقيع المكتب: ___________________</span>
+            <span>تم الإنشاء عبر بوابة DO IT EZ</span>
+          </div>
+
+          <script>
+            window.onload = function() {
+              setTimeout(function() { window.print(); }, 300);
+            };
+          <\/script>
+        </body>
+        </html>
+      `);
+      printWin.document.close();
     }
 
     // Auth
@@ -320,8 +758,14 @@
 
     function handleLawyerLogin(e) {
       e.preventDefault();
+      const name = document.getElementById('lawyer-name-input').value.trim();
       const pin = document.getElementById('lawyer-pin-input').value.trim();
       const err = document.getElementById('login-error');
+      if (!name) {
+        err.textContent = 'من فضلك اكتب اسم المحامي!';
+        err.classList.remove('hidden');
+        return;
+      }
       if (pin !== ADMIN_PIN) {
         err.textContent = 'رمز الدخول غير صحيح!';
         err.classList.remove('hidden');
@@ -329,6 +773,8 @@
       }
       err.classList.add('hidden');
       state.role = 'lawyer';
+      state.lawyerName = name;
+      state.activeClientId = null;
       enterApp();
     }
 
@@ -336,14 +782,15 @@
       e.preventDefault();
       const code = document.getElementById('client-code-input').value.trim();
       const err = document.getElementById('login-error');
-      const matched = Object.values(state.data.clients).find((c) => String(c.code) === code);
+      const matched = Object.values(state.data.clients || {}).find((c) => String(c.code) === code);
       if (!matched) {
-        err.textContent = 'كود الموكل غير مسجل على هذا الجهاز.';
+        err.textContent = 'كود الموكل غير مسجل حالياً.';
         err.classList.remove('hidden');
         return;
       }
       err.classList.add('hidden');
       state.role = 'client';
+      state.lawyerName = matched.lawyerName || '';
       state.activeClientId = matched.id;
       enterApp();
     }
@@ -363,7 +810,7 @@
         sidebar.classList.remove('hidden');
         mobileBtn.classList.remove('hidden');
         roleBadge.textContent = 'محامي (رئيسي)';
-        userName.textContent = 'مالك';
+        userName.textContent = state.lawyerName;
       } else {
         sidebar.classList.add('hidden');
         mobileBtn.classList.add('hidden');
@@ -374,15 +821,18 @@
 
       ensureActiveClient();
       renderClientsSidebar();
-      switchTab('cases');
+      switchTab('home');
       renderChatMessages();
     }
 
     function logout() {
       state.role = null;
+      state.lawyerName = '';
+      state.activeClientId = null;
       document.getElementById('app-shell').classList.add('hidden');
       document.getElementById('app-shell').classList.remove('flex');
       document.getElementById('login-screen').classList.remove('hidden');
+      document.getElementById('lawyer-name-input').value = '';
       document.getElementById('lawyer-pin-input').value = '';
       document.getElementById('client-code-input').value = '';
       document.getElementById('chat-box').classList.add('hidden');
@@ -428,24 +878,24 @@
     function renderClientsSidebar() {
       const list = document.getElementById('clients-list');
       const badge = document.getElementById('active-client-badge');
-      const activeClient = state.data.clients[state.activeClientId];
+      const activeClient = getActiveClient();
       badge.textContent = activeClient ? `العميل: ${activeClient.name}` : 'العميل: —';
 
-      const clients = Object.values(state.data.clients);
+      const clients = getMyClients();
       if (clients.length === 0) {
-        list.innerHTML = `<div class="text-center text-slate-400 text-sm py-8">لا يوجد عملاء بعد. اضغط "إضافة عميل جديد".</div>`;
+        list.innerHTML = `<div class="text-center text-slate-400 text-sm py-8">لا يوجد عملاء مسجلين باسمك. اضغط "إضافة عميل جديد".</div>`;
         return;
       }
 
       list.innerHTML = clients.map((c) => {
         const isActive = c.id === state.activeClientId;
         return `
-          <div onclick="selectClient('${c.id}')" class="cursor-pointer rounded-xl p-3 flex items-center justify-between transition ${isActive ? 'bg-brand-blue text-white shadow-md' : 'bg-slate-100 hover:bg-slate-200 text-brand-ink'}">
-            <div>
+          <div class="rounded-xl p-3 flex items-center justify-between gap-2 transition ${isActive ? 'bg-brand-blue text-white shadow-md' : 'bg-slate-100 hover:bg-slate-200 text-brand-ink'}">
+            <button type="button" onclick="selectClient('${c.id}')" class="flex-1 text-right">
               <div class="font-bold text-sm">${escapeHtml(c.name)}</div>
               <div class="text-[11px] font-semibold ${isActive ? 'text-blue-100' : 'text-slate-500'}">كود: ${escapeHtml(c.code)}</div>
-            </div>
-            <button onclick="event.stopPropagation(); deleteClient('${c.id}')" class="p-1.5 rounded-lg ${isActive ? 'hover:bg-blue-700 text-white' : 'hover:bg-red-100 text-red-600'}" title="حذف العميل">
+            </button>
+            <button type="button" onclick="deleteClient('${c.id}')" class="p-2 rounded-lg shrink-0 ${isActive ? 'hover:bg-blue-700 text-white' : 'hover:bg-red-100 text-red-600'}" title="حذف العميل">
               <i class="fa-solid fa-trash text-xs"></i>
             </button>
           </div>
@@ -458,11 +908,11 @@
         <form onsubmit="saveNewClient(event)" class="space-y-4">
           <div>
             <label class="block text-sm font-bold mb-1">اسم العميل</label>
-            <input name="name" required placeholder="مثال: أحمد محمد" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+            <input name="name" required placeholder="أدخل اسم العميل" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-brand-blue focus:outline-none" />
           </div>
           <div>
             <label class="block text-sm font-bold mb-1">كود الدخول الخاص بالعميل</label>
-            <input name="code" required placeholder="مثال: 2040" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+            <input name="code" required placeholder="أدخل كود الدخول" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-brand-blue focus:outline-none" />
           </div>
           <button type="submit" class="w-full bg-brand-blue hover:bg-brand-blueDark text-white font-bold py-3 rounded-xl transition">حفظ العميل</button>
         </form>
@@ -475,21 +925,49 @@
       const name = fd.get('name').trim();
       const code = fd.get('code').trim();
       const id = generateId('client');
-      state.data.clients[id] = { id, name, code, cases: {}, sessions: {}, finances: {}, tasks: {}, chat: {} };
+      state.data.clients[id] = {
+        id,
+        name,
+        code,
+        lawyerName: state.lawyerName,
+        cases: {},
+        sessions: {},
+        financeSummary: {
+          paid: 0,
+          transport: 0,
+          adminFees: 0,
+          otherFees: 0,
+          feesStatus: 'later',
+          feesAmount: 0,
+          sectionVisible: true
+        },
+        tasks: {},
+        chat: {}
+      };
       state.activeClientId = id;
-      saveData();
+      saveClientToDb(id);
       closeModal();
       renderClientsSidebar();
       renderCurrentTab();
     }
 
     function deleteClient(clientId) {
-      if (!confirm('هل أنت متأكد من حذف هذا العميل وكل بياناته؟')) return;
+      if (!state.data.clients[clientId]) return;
+      if (!confirm('هل أنت متأكد من حذف هذا العميل وكل بياناته نهائياً؟')) return;
+
       delete state.data.clients[clientId];
+      if (state.activeClientId === clientId) {
+        state.activeClientId = null;
+      }
+      saveLocalCache();
       ensureActiveClient();
-      saveData();
       renderClientsSidebar();
       renderCurrentTab();
+      renderChatMessages();
+
+      if (firebaseReady && dbRef) {
+        dbRef.child('clients').child(clientId).remove().catch(() => setSyncBadge(false));
+      }
     }
 
     // Tabs
@@ -503,7 +981,12 @@
     }
 
     function getActiveClient() {
-      return state.data.clients[state.activeClientId] || null;
+      const cl = state.data.clients[state.activeClientId];
+      if (!cl) return null;
+      if (state.role === 'lawyer' && normalizeName(cl.lawyerName) !== normalizeName(state.lawyerName)) {
+        return null;
+      }
+      return cl;
     }
 
     function renderCurrentTab() {
@@ -517,7 +1000,7 @@
         main.innerHTML = `
           <div class="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-12 text-center">
             <i class="fa-solid fa-user-plus text-4xl text-slate-300 mb-3"></i>
-            <p class="text-slate-500 font-bold mb-4">لا يوجد عملاء على هذا الجهاز حالياً.</p>
+            <p class="text-slate-500 font-bold mb-4">لا يوجد عملاء مسجلون باسمك حالياً.</p>
             ${state.role === 'lawyer' ? `<button onclick="openAddClientModal()" class="bg-brand-blue hover:bg-brand-blueDark text-white font-bold px-5 py-2.5 rounded-xl shadow">إضافة أول عميل</button>` : ''}
           </div>
         `;
@@ -541,17 +1024,20 @@
       const client = getActiveClient();
       if (!client || !client[section] || !client[section][itemId]) return;
       client[section][itemId].visible = client[section][itemId].visible === false ? true : false;
-      saveData();
+      saveClientToDb(client.id);
       renderCurrentTab();
     }
 
     function deleteItem(section, itemId) {
       const client = getActiveClient();
-      if (!client || !client[section]) return;
+      if (!client || !client[section] || !client[section][itemId]) return;
       if (!confirm('هل تريد حذف هذا السجل؟')) return;
       delete client[section][itemId];
-      saveData();
+      saveLocalCache();
       renderCurrentTab();
+      if (firebaseReady && dbRef) {
+        dbRef.child('clients').child(client.id).child(section).child(itemId).remove().catch(() => setSyncBadge(false));
+      }
     }
 
     // Views
@@ -559,16 +1045,20 @@
       const casesCount = filterVisible(client.cases).length;
       const sessionsCount = filterVisible(client.sessions).length;
       const tasksCount = filterVisible(client.tasks).length;
-      const fins = filterVisible(client.finances);
-      const income = fins.filter((f) => f.type === 'income').reduce((s, f) => s + Number(f.amount || 0), 0);
-      const expense = fins.filter((f) => f.type === 'expense').reduce((s, f) => s + Number(f.amount || 0), 0);
-      const net = income - expense;
+      const fin = getFinanceSummary(client);
+      const showFinCard = state.role === 'lawyer' || fin.sectionVisible;
 
       return `
-        <div class="mb-6">
-          <h1 class="text-2xl font-extrabold text-brand-black">مرحباً، ملف العميل: <span class="text-brand-blue">${escapeHtml(client.name)}</span></h1>
-          <p class="text-slate-500 text-sm font-semibold">ملخص شامل لكل القضايا والجلسات والحسابات والمهمات على هذا الجهاز</p>
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <div>
+            <h1 class="text-2xl font-extrabold text-brand-black">مرحباً، ملف العميل: <span class="text-brand-blue">${escapeHtml(client.name)}</span></h1>
+            <p class="text-slate-500 text-sm font-semibold">ملخص شامل ومُزامن لحظياً لكل القضايا والجلسات والحسابات والمهمات</p>
+          </div>
+          <button onclick="printFullClientReport()" class="bg-brand-black hover:bg-slate-800 text-brand-yellow font-bold px-5 py-3 rounded-xl shadow-lg flex items-center gap-2 transition">
+            <i class="fa-solid fa-file-pdf text-lg"></i> تقرير PDF شامل للموكل
+          </button>
         </div>
+
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div onclick="switchTab('cases')" class="cursor-pointer bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-brand-blue transition">
             <div class="text-brand-blue text-2xl mb-2"><i class="fa-solid fa-briefcase"></i></div>
@@ -585,11 +1075,12 @@
             <div class="text-3xl font-extrabold text-brand-black">${tasksCount}</div>
             <div class="text-sm font-bold text-slate-500">المهمات</div>
           </div>
+          ${showFinCard ? `
           <div onclick="switchTab('finances')" class="cursor-pointer bg-brand-black text-white p-5 rounded-2xl shadow-md">
             <div class="text-brand-yellow text-2xl mb-2"><i class="fa-solid fa-wallet"></i></div>
-            <div class="text-2xl font-extrabold">${net.toLocaleString()} ج.م</div>
-            <div class="text-sm font-bold text-slate-300">صافي المتبقي</div>
-          </div>
+            <div class="text-2xl font-extrabold">${fin.remaining.toLocaleString()} ج.م</div>
+            <div class="text-sm font-bold text-slate-300">المتبقي من الفلوس</div>
+          </div>` : ''}
         </div>
       `;
     }
@@ -653,7 +1144,7 @@
       const fd = new FormData(e.target);
       const id = generateId('case');
       client.cases[id] = { id, title: fd.get('title').trim(), number: fd.get('number').trim(), court: fd.get('court').trim(), status: fd.get('status'), notes: fd.get('notes').trim(), visible: true };
-      saveData(); closeModal(); renderCurrentTab();
+      saveClientToDb(client.id); closeModal(); renderCurrentTab();
     }
 
     function renderSessionsView(client) {
@@ -691,7 +1182,7 @@
             <div><label class="block text-sm font-bold mb-1">تاريخ الجلسة</label><input type="date" name="date" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
             <div><label class="block text-sm font-bold mb-1">المحكمة / الدائرة</label><input name="court" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
           </div>
-          <div><label class="block text-sm font-bold mb-1">القرار</label><input name="decision" required placeholder="مثال: تأجيل للاطلاع" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
+          <div><label class="block text-sm font-bold mb-1">القرار</label><input name="decision" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
           <div><label class="block text-sm font-bold mb-1">المطلوب تنفيذه</label><textarea name="required" rows="2" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"></textarea></div>
           <button type="submit" class="w-full bg-brand-blue hover:bg-brand-blueDark text-white font-bold py-3 rounded-xl">حفظ الجلسة</button>
         </form>
@@ -705,66 +1196,176 @@
       const fd = new FormData(e.target);
       const id = generateId('sess');
       client.sessions[id] = { id, date: fd.get('date'), court: fd.get('court').trim(), decision: fd.get('decision').trim(), required: fd.get('required').trim(), visible: true };
-      saveData(); closeModal(); renderCurrentTab();
+      saveClientToDb(client.id); closeModal(); renderCurrentTab();
+    }
+
+    // ===================== EXCEL-STYLE FINANCES VIEW + EXPORT & PRINT =====================
+    function toggleFinancesSectionVisibility() {
+      const client = getActiveClient();
+      if (!client) return;
+      if (!client.financeSummary) client.financeSummary = {};
+      const current = client.financeSummary.sectionVisible !== false;
+      client.financeSummary.sectionVisible = !current;
+      saveClientToDb(client.id);
+      renderCurrentTab();
+    }
+
+    function saveFinanceSummary(e) {
+      e.preventDefault();
+      const client = getActiveClient();
+      if (!client) return;
+      const fd = new FormData(e.target);
+      const currentVis = client.financeSummary ? (client.financeSummary.sectionVisible !== false) : true;
+      client.financeSummary = {
+        paid: Number(fd.get('paid') || 0),
+        transport: Number(fd.get('transport') || 0),
+        adminFees: Number(fd.get('adminFees') || 0),
+        otherFees: Number(fd.get('otherFees') || 0),
+        feesStatus: fd.get('feesStatus') || 'later',
+        feesAmount: Number(fd.get('feesAmount') || 0),
+        sectionVisible: currentVis
+      };
+      saveClientToDb(client.id);
+      renderCurrentTab();
+    }
+
+    function handleFeesStatusChange(sel) {
+      const wrap = document.getElementById('fees-amount-wrap');
+      if (!wrap) return;
+      if (sel.value === 'amount') wrap.classList.remove('hidden');
+      else wrap.classList.add('hidden');
     }
 
     function renderFinancesView(client) {
-      const items = filterVisible(client.finances);
-      const income = items.filter((f) => f.type === 'income').reduce((s, f) => s + Number(f.amount || 0), 0);
-      const expense = items.filter((f) => f.type === 'expense').reduce((s, f) => s + Number(f.amount || 0), 0);
-      const net = income - expense;
-      const addBtn = state.role === 'lawyer'
-        ? `<button onclick="openAddFinanceModal()" class="bg-brand-blue hover:bg-brand-blueDark text-white font-bold px-5 py-2.5 rounded-xl shadow flex items-center gap-2 transition"><i class="fa-solid fa-plus"></i> إضافة حساب</button>` : '';
+      const fin = getFinanceSummary(client);
+
+      if (state.role === 'client' && !fin.sectionVisible) {
+        return `
+          <div class="bg-white rounded-3xl border-2 border-dashed border-slate-300 p-14 text-center max-w-2xl mx-auto mt-8">
+            <div class="w-16 h-16 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center text-3xl mx-auto mb-4">
+              <i class="fa-solid fa-eye-slash"></i>
+            </div>
+            <h2 class="text-xl font-extrabold text-brand-black mb-2">قسم الحسابات غير ظاهر حالياً</h2>
+            <p class="text-slate-500 font-semibold text-sm">تم إخفاء تفاصيل الحسابات والأتعاب مؤقتاً من قِبل المحامي.</p>
+          </div>
+        `;
+      }
+
+      const feesDisplay =
+        fin.feesStatus === 'amount'
+          ? `${fin.feesAmount.toLocaleString()} ج.م`
+          : fin.feesStatus === 'agreed'
+            ? 'متفق عليه'
+            : 'تحديد لاحقاً';
+
+      const feesBadgeClass =
+        fin.feesStatus === 'amount'
+          ? 'text-brand-yellow'
+          : fin.feesStatus === 'agreed'
+            ? 'text-emerald-400'
+            : 'text-amber-300';
+
       return `
         <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <div><h1 class="text-2xl font-extrabold text-brand-black">الحسابات</h1><p class="text-slate-500 text-sm">حساب تلقائي لإجمالي الدفعات والمصاريف والمتبقي</p></div>
-          ${addBtn}
+          <div>
+            <h1 class="text-2xl font-extrabold text-brand-black">الحسابات والأتعاب</h1>
+            <p class="text-slate-500 text-sm">جدول مالي منظم مع حساب تلقائي للمتبقي وتصدير Excel وطباعة PDF</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="exportFinancesCSV()" class="px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white shadow transition">
+              <i class="fa-solid fa-file-excel"></i> تصدير Excel
+            </button>
+            <button onclick="printFinancesStatement()" class="px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 bg-brand-black hover:bg-slate-800 text-brand-yellow shadow transition">
+              <i class="fa-solid fa-print"></i> طباعة / PDF
+            </button>
+            ${state.role === 'lawyer' ? `
+              <button onclick="toggleFinancesSectionVisibility()" class="px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow transition ${fin.sectionVisible ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100' : 'bg-slate-200 text-slate-700 border border-slate-300 hover:bg-slate-300'}">
+                <i class="fa-solid ${fin.sectionVisible ? 'fa-eye' : 'fa-eye-slash'}"></i>
+                ${fin.sectionVisible ? 'ظاهر للموكل' : 'مخفي عن الموكل'}
+              </button>
+            ` : ''}
+          </div>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-          <div class="bg-blue-50 border border-blue-200 rounded-2xl p-5"><div class="text-xs font-bold text-brand-blue mb-1">إجمالي الدفعات / الأتعاب</div><div class="text-2xl font-extrabold text-brand-black">${income.toLocaleString()} ج.م</div></div>
-          <div class="bg-red-50 border border-red-200 rounded-2xl p-5"><div class="text-xs font-bold text-red-600 mb-1">إجمالي المصاريف</div><div class="text-2xl font-extrabold text-brand-black">${expense.toLocaleString()} ج.م</div></div>
-          <div class="bg-brand-black text-white rounded-2xl p-5 shadow-md"><div class="text-xs font-bold text-brand-yellow mb-1">صافي المتبقي</div><div class="text-2xl font-extrabold">${net.toLocaleString()} ج.م</div></div>
+
+        <!-- Professional Excel-Style Summary Table -->
+        <div class="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden mb-6">
+          <div class="overflow-x-auto">
+            <table class="w-full text-center border-collapse min-w-[680px]">
+              <thead>
+                <tr class="bg-brand-black text-white text-sm font-extrabold">
+                  <th class="py-4 px-4 border-l border-slate-700">الفلوس</th>
+                  <th class="py-4 px-4 border-l border-slate-700">انتقالات</th>
+                  <th class="py-4 px-4 border-l border-slate-700">رسوم إدارية</th>
+                  <th class="py-4 px-4 border-l border-slate-700">رسوم أخرى</th>
+                  <th class="py-4 px-4 border-l border-slate-700 bg-blue-900 text-brand-yellow">المتبقي</th>
+                  <th class="py-4 px-4 bg-slate-800">المطلوب أتعاب</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="text-lg font-extrabold bg-slate-50">
+                  <td class="py-6 px-4 border-l border-slate-200 text-emerald-700">${fin.paid.toLocaleString()} ج.م</td>
+                  <td class="py-6 px-4 border-l border-slate-200 text-red-600">${fin.transport.toLocaleString()} ج.م</td>
+                  <td class="py-6 px-4 border-l border-slate-200 text-red-600">${fin.adminFees.toLocaleString()} ج.م</td>
+                  <td class="py-6 px-4 border-l border-slate-200 text-red-600">${fin.otherFees.toLocaleString()} ج.م</td>
+                  <td class="py-6 px-4 border-l border-slate-200 bg-blue-50 text-brand-blue text-xl">${fin.remaining.toLocaleString()} ج.م</td>
+                  <td class="py-6 px-4 bg-brand-black ${feesBadgeClass}">${feesDisplay}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="px-5 py-3 bg-slate-100 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-600">
+            <span>إجمالي المصاريف (انتقالات + إدارية + أخرى): <span class="text-red-600">${fin.totalExpenses.toLocaleString()} ج.م</span></span>
+            <span>المعادلة: المتبقي = الفلوس − إجمالي المصاريف</span>
+          </div>
         </div>
-        ${items.length === 0 ? `<div class="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-12 text-center text-slate-400 font-bold">لا توجد حسابات مسجلة حتى الآن.</div>` : `
-          <div class="space-y-3">
-            ${items.map((f) => `
-              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex items-center justify-between gap-3">
-                <div><div class="font-extrabold text-brand-black">${escapeHtml(f.desc)}</div><div class="text-xs text-slate-500 font-semibold">${escapeHtml(f.date || '')} — ${f.type === 'income' ? 'أتعاب / دفعة' : 'مصاريف'}</div></div>
-                <div class="flex items-center gap-3">
-                  <span class="font-extrabold text-lg ${f.type === 'income' ? 'text-emerald-600' : 'text-red-600'}">${Number(f.amount).toLocaleString()} ج.م</span>
-                  ${state.role === 'lawyer' ? `
-                    <button onclick="toggleVisibility('finances','${f.id}')" class="p-2 rounded-lg text-xs ${f.visible === false ? 'bg-slate-200 text-slate-600' : 'bg-emerald-50 text-emerald-700'}"><i class="fa-solid ${f.visible === false ? 'fa-eye-slash' : 'fa-eye'}"></i></button>
-                    <button onclick="deleteItem('finances','${f.id}')" class="p-2 rounded-lg text-xs bg-red-50 text-red-600"><i class="fa-solid fa-trash"></i></button>` : ''}
-                </div>
-              </div>`).join('')}
-          </div>`}
+
+        <!-- Lawyer Edit Form -->
+        ${state.role === 'lawyer' ? `
+          <div class="bg-white rounded-3xl border border-slate-200 p-6 shadow-sm">
+            <h2 class="text-lg font-extrabold text-brand-black mb-4 flex items-center gap-2">
+              <i class="fa-solid fa-pen-to-square text-brand-blue"></i> تعديل وتحديث الحسابات
+            </h2>
+            <form onsubmit="saveFinanceSummary(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label class="block text-sm font-bold text-slate-700 mb-1">الفلوس (المدفوع)</label>
+                <input type="number" step="0.01" name="paid" value="${fin.paid}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+              </div>
+              <div>
+                <label class="block text-sm font-bold text-slate-700 mb-1">انتقالات</label>
+                <input type="number" step="0.01" name="transport" value="${fin.transport}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+              </div>
+              <div>
+                <label class="block text-sm font-bold text-slate-700 mb-1">رسوم إدارية</label>
+                <input type="number" step="0.01" name="adminFees" value="${fin.adminFees}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+              </div>
+              <div>
+                <label class="block text-sm font-bold text-slate-700 mb-1">رسوم أخرى</label>
+                <input type="number" step="0.01" name="otherFees" value="${fin.otherFees}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+              </div>
+
+              <div class="sm:col-span-2">
+                <label class="block text-sm font-bold text-slate-700 mb-1">حالة المطلوب أتعاب</label>
+                <select name="feesStatus" onchange="handleFeesStatusChange(this)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold focus:ring-2 focus:ring-brand-blue focus:outline-none">
+                  <option value="amount" ${fin.feesStatus === 'amount' ? 'selected' : ''}>مبلغ مطلوب / محدد</option>
+                  <option value="agreed" ${fin.feesStatus === 'agreed' ? 'selected' : ''}>متفق عليه</option>
+                  <option value="later" ${fin.feesStatus === 'later' ? 'selected' : ''}>تحديد لاحقاً</option>
+                </select>
+              </div>
+
+              <div id="fees-amount-wrap" class="sm:col-span-2 ${fin.feesStatus === 'amount' ? '' : 'hidden'}">
+                <label class="block text-sm font-bold text-slate-700 mb-1">مبلغ الأتعاب المطلوب (ج.م)</label>
+                <input type="number" step="0.01" name="feesAmount" value="${fin.feesAmount}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-bold focus:ring-2 focus:ring-brand-blue focus:outline-none" />
+              </div>
+
+              <div class="sm:col-span-2 lg:col-span-4 flex justify-end pt-2">
+                <button type="submit" class="bg-brand-blue hover:bg-brand-blueDark text-white font-bold px-8 py-3 rounded-xl shadow-lg transition flex items-center gap-2">
+                  <i class="fa-solid fa-floppy-disk"></i> حفظ وتحديث الحسابات
+                </button>
+              </div>
+            </form>
+          </div>
+        ` : ''}
       `;
-    }
-
-    function openAddFinanceModal() {
-      openModal('إضافة بند حسابات', `
-        <form onsubmit="saveFinance(event)" class="space-y-4">
-          <div><label class="block text-sm font-bold mb-1">النوع</label>
-            <select name="type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"><option value="income">دفعة / أتعاب</option><option value="expense">مصاريف / رسوم</option></select>
-          </div>
-          <div class="grid grid-cols-2 gap-3">
-            <div><label class="block text-sm font-bold mb-1">المبلغ (ج.م)</label><input type="number" step="0.01" name="amount" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
-            <div><label class="block text-sm font-bold mb-1">التاريخ</label><input type="date" name="date" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
-          </div>
-          <div><label class="block text-sm font-bold mb-1">البيان / الوصف</label><input name="desc" required placeholder="مثال: دفعة مقدمة" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
-          <button type="submit" class="w-full bg-brand-blue hover:bg-brand-blueDark text-white font-bold py-3 rounded-xl">حفظ البند</button>
-        </form>
-      `);
-    }
-
-    function saveFinance(e) {
-      e.preventDefault();
-      const client = getActiveClient(); if (!client) return;
-      if (!client.finances) client.finances = {};
-      const fd = new FormData(e.target);
-      const id = generateId('fin');
-      client.finances[id] = { id, type: fd.get('type'), amount: Number(fd.get('amount')), date: fd.get('date'), desc: fd.get('desc').trim(), visible: true };
-      saveData(); closeModal(); renderCurrentTab();
     }
 
     function renderTasksView(client) {
@@ -794,7 +1395,7 @@
     function openAddTaskModal() {
       openModal('إضافة مهمة جديدة', `
         <form onsubmit="saveTask(event)" class="space-y-4">
-          <div><label class="block text-sm font-bold mb-1">المهمة / الطلب</label><input name="title" required placeholder="مثال: تجهيز حافظة مستندات" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
+          <div><label class="block text-sm font-bold mb-1">المهمة / الطلب</label><input name="title" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
           <div class="grid grid-cols-2 gap-3">
             <div><label class="block text-sm font-bold mb-1">الموعد النهائي للتسليم</label><input type="date" name="dueDate" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300" /></div>
             <div><label class="block text-sm font-bold mb-1">الحالة</label>
@@ -813,7 +1414,7 @@
       const fd = new FormData(e.target);
       const id = generateId('task');
       client.tasks[id] = { id, title: fd.get('title').trim(), dueDate: fd.get('dueDate'), status: fd.get('status'), visible: true };
-      saveData(); closeModal(); renderCurrentTab();
+      saveClientToDb(client.id); closeModal(); renderCurrentTab();
     }
 
     function renderSuggestionsView() {
@@ -838,8 +1439,12 @@
       const fd = new FormData(e.target);
       const id = generateId('sug');
       if (!state.data.suggestions) state.data.suggestions = {};
-      state.data.suggestions[id] = { id, text: fd.get('text').trim(), author: state.role === 'lawyer' ? 'المحامي' : (getActiveClient()?.name || 'موكل'), date: new Date().toLocaleDateString('ar-EG') };
-      saveData(); renderCurrentTab();
+      state.data.suggestions[id] = { id, text: fd.get('text').trim(), author: state.role === 'lawyer' ? state.lawyerName : (getActiveClient()?.name || 'موكل'), date: new Date().toLocaleDateString('ar-EG') };
+      saveLocalCache();
+      if (firebaseReady && dbRef) {
+        dbRef.child('suggestions').child(id).set(state.data.suggestions[id]).catch(() => setSyncBadge(false));
+      }
+      renderCurrentTab();
     }
 
     function renderAboutView() {
@@ -847,7 +1452,7 @@
         <div class="bg-brand-black text-white rounded-3xl p-8 sm:p-10 shadow-xl border-b-4 border-brand-yellow">
           <h1 class="text-3xl font-extrabold mb-3">DO IT <span class="text-brand-yellow">EZ</span></h1>
           <p class="text-slate-300 leading-relaxed max-w-2xl font-semibold">
-            بوابة قانونية متكاملة لإدارة ملفات القضايا والموكلين والجلسات والحسابات والمهمات، بتصميم احترافي من تطوير 
+            بوابة قانونية متكاملة لإدارة ملفات القضايا والموكلين والجلسات والحسابات والمهمات بمزامنة لحظية عبر Firebase، مع فصل كامل لبيانات كل محامي عن الآخر، من تطوير 
             <span class="text-brand-yellow font-extrabold">UNITE CODE STUDIO</span>.
           </p>
         </div>
@@ -889,10 +1494,11 @@
       const id = generateId('msg');
       client.chat[id] = { id, sender: state.role, text, time: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) };
       input.value = '';
-      saveData(); renderChatMessages();
+      saveClientToDb(client.id); renderChatMessages();
     }
 
-    loadLocalData();
+    loadLocalCache();
+    initFirebase();
   </script>
 </body>
 </html>
